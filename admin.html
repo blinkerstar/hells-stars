@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#06151b">
 <title>HELLS STARS — Admin Panel</title>
 <link rel="stylesheet" href="admin.css">
 <style>#licensePlanField[hidden]{display:none!important}</style>
 </head>
 <body>
+<div class="wallpaper" aria-hidden="true"></div>
 <div id="loginView" class="login-shell">
   <form id="loginForm" class="login-card">
     <div class="brand-mark" aria-hidden="true"><span>HELLS</span></div>
@@ -106,10 +107,10 @@
       <option value="premium">KEY PREMIUM</option>
     </select></label></div>
     <label>Cantidad de keys<input id="licenseQuantity" type="number" min="1" max="1000" value="1" required><small class="field-help">Puedes escribir la cantidad que necesites (máximo 1000 por operación).</small></label>
-    <label>Unidad de duración<select id="duration" required>
-      <option value="minutes">Minutos</option><option value="hours">Horas</option><option value="days" selected>Días</option><option value="weeks">Semanas</option><option value="months">Meses calendario</option><option value="years">Años calendario</option><option value="permanent">Permanente</option>
+    <label for="durationUnit">Unidad de duración<select id="durationUnit" required>
+      <option value="minutes">Minutos</option><option value="hours">Horas</option><option value="days" selected>Días</option><option value="weeks">Semanas</option><option value="months">Meses</option><option value="years">Años</option><option value="permanent">Permanente</option>
     </select></label>
-    <div id="customDuration"><label id="durationAmountLabel">Cantidad de días<input id="durationAmount" type="number" min="1" max="1000" step="1" value="1" required></label><small class="field-help" id="durationHelp">Entre 1 y 1000 días.</small></div>
+    <div id="durationAmountField"><label for="durationAmount">Cantidad<select id="durationAmount" required></select></label></div>
     <label>Máximo de dispositivos<input id="maxDevices" type="number" min="1" max="100" value="1" required></label>
     <label>Nota (opcional)<input id="licenseNote" maxlength="180" placeholder="Nombre del miembro o referencia"></label>
     <p id="createMessage" class="form-message" role="status"></p>
