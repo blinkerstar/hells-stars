@@ -1,97 +1,51 @@
-/*
- HELLS STARS — Cloudflare Worker (archivo único)
- Requiere un binding D1 llamado DB y variables ALLOWED_ORIGIN.
- Secreto requerido: ADMIN_TOKEN (nunca lo pongas en index.html ni en GitHub).
- Las tablas se crean automáticamente al recibir la primera petición.
-*/
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS licenses (
- id TEXT PRIMARY KEY,
- key_hash TEXT NOT NULL UNIQUE,
- status TEXT NOT NULL DEFAULT 'active',
- created_at TEXT NOT NULL,
- activated_at TEXT,
- expires_at TEXT,
- max_devices INTEGER NOT NULL DEFAULT 1,
- note TEXT
-);
-CREATE TABLE IF NOT EXISTS devices (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- license_id TEXT NOT NULL,
- device_id TEXT NOT NULL,
- device_label TEXT,
- first_seen TEXT NOT NULL,
- last_seen TEXT NOT NULL,
- UNIQUE(license_id, device_id),
- FOREIGN KEY(license_id) REFERENCES licenses(id)
-);
-CREATE TABLE IF NOT EXISTS admin_users (
- id TEXT PRIMARY KEY,
- username TEXT NOT NULL UNIQUE,
- role TEXT NOT NULL,
- token_hash TEXT NOT NULL UNIQUE,
- created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS audit_log (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- actor TEXT NOT NULL,
- action TEXT NOT NULL,
- target TEXT,
- created_at TEXT NOT NULL,
- details TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status);
-CREATE INDEX IF NOT EXISTS idx_devices_license ON devices(license_id);
-`;
-const json = (data, status=200, headers={}) => new Response(JSON.stringify(data), {status, headers:{"Content-Type":"application/json; charset=utf-8", ...headers}});
-const now = () => new Date().toISOString();
-const randomChars = (n) => { const alphabet="abcdefghijklmnopqrstuvwxyz0123456789"; const bytes=new Uint8Array(n); crypto.getRandomValues(bytes); return Array.from(bytes,b=>alphabet[b%alphabet.length]).join(""); };
-async function sha256(value){const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");}
-function cors(request, env){const origin=request.headers.get("Origin")||"";const allowed=env.ALLOWED_ORIGIN||"*";const allow=(allowed==="*"||allowed.split(",").map(x=>x.trim()).includes(origin))? (allowed==="*"?"*":origin):"null";return {"Access-Control-Allow-Origin":allow,"Access-Control-Allow-Methods":"GET,POST,OPTIONS","Access-Control-Allow-Headers":"Content-Type,Authorization","Access-Control-Max-Age":"86400","Vary":"Origin"};}
-async function init(env){if(!env.DB)throw new Error("Falta el binding D1 llamado DB");await env.DB.exec(SCHEMA);}
-async function body(request){try{return await request.json();}catch{return {};}}
-async function requireAdmin(request,env){const token=(request.headers.get("Authorization")||"").replace(/^Bearer\s+/i,"");if(!token||!env.ADMIN_TOKEN)return false;return (await sha256(token))===(await sha256(env.ADMIN_TOKEN));}
-async function audit(env,actor,action,target,details={}){await env.DB.prepare("INSERT INTO audit_log(actor,action,target,created_at,details) VALUES(?,?,?,?,?)").bind(actor,action,target||null,now(),JSON.stringify(details)).run();}
-export default {
- async fetch(request,env){
-  const headers=cors(request,env); if(request.method==="OPTIONS")return new Response(null,{status:204,headers});
-  try{await init(env);const url=new URL(request.url);const path=url.pathname;
-   if(request.method==="GET"&&path==="/health")return json({ok:true,service:"HELLS STARS licensing API"},200,headers);
-   if(request.method==="POST"&&path==="/api/license/validate"){
-    const data=await body(request);const key=String(data.key||"").trim();const deviceId=String(data.deviceId||"").trim();const deviceLabel=String(data.deviceLabel||"Dispositivo").slice(0,180);
-    if(!/^Hells-[a-z0-9]{16}-lic$/i.test(key)||deviceId.length<8||deviceId.length>160)return json({valid:false,message:"La licencia o el identificador del dispositivo no tienen un formato válido."},400,headers);
-    const keyHash=await sha256(key.toLowerCase());const lic=await env.DB.prepare("SELECT * FROM licenses WHERE key_hash=? LIMIT 1").bind(keyHash).first();
-    if(!lic||lic.status!=="active")return json({valid:false,message:"La licencia no existe, está revocada o está desactivada."},200,headers);
-    if(lic.expires_at&&Date.parse(lic.expires_at)<=Date.now())return json({valid:false,message:"La licencia ha vencido."},200,headers);
-    const existing=await env.DB.prepare("SELECT id FROM devices WHERE license_id=? AND device_id=?").bind(lic.id,deviceId).first();
-    if(!existing){const count=await env.DB.prepare("SELECT COUNT(*) AS total FROM devices WHERE license_id=?").bind(lic.id).first();if(Number(count?.total||0)>=Number(lic.max_devices||1))return json({valid:false,message:"Se alcanzó el límite de dispositivos de esta licencia. Contacta con soporte."},200,headers);}
-    const timestamp=now();if(!lic.activated_at)await env.DB.prepare("UPDATE licenses SET activated_at=? WHERE id=?").bind(timestamp,lic.id).run();
-    await env.DB.prepare("INSERT INTO devices(license_id,device_id,device_label,first_seen,last_seen) VALUES(?,?,?,?,?) ON CONFLICT(license_id,device_id) DO UPDATE SET device_label=excluded.device_label,last_seen=excluded.last_seen").bind(lic.id,deviceId,deviceLabel,timestamp,timestamp).run();
-    return json({valid:true,activationDate:lic.activated_at||timestamp,expiresAt:lic.expires_at,message:"Licencia verificada correctamente."},200,headers);
-   }
-   if(path.startsWith("/api/admin/")){
-    if(request.method!=="POST")return json({error:"Método no permitido"},405,headers);
-    if(!await requireAdmin(request,env))return json({error:"No autorizado"},401,headers);
-    const data=await body(request);
-    if(path==="/api/admin/licenses/create"){
-      const days=Math.max(0,Math.min(3650,Number(data.days||30)));const maxDevices=Math.max(1,Math.min(100,Number(data.maxDevices||1)));const key="Hells-"+randomChars(16)+"-lic";const id=crypto.randomUUID();const created=now();const expires=days===0?null:new Date(Date.now()+days*86400000).toISOString();
-      await env.DB.prepare("INSERT INTO licenses(id,key_hash,status,created_at,expires_at,max_devices,note) VALUES(?,?,?,?,?,?,?)").bind(id,await sha256(key.toLowerCase()),"active",created,expires,maxDevices,String(data.note||"").slice(0,200)).run();await audit(env,"owner","license.create",id,{days,maxDevices});return json({ok:true,key,expiresAt:expires,maxDevices},201,headers);
-    }
-    if(path==="/api/admin/licenses/revoke"){
-      const id=String(data.id||"");if(!id)return json({error:"Falta id"},400,headers);await env.DB.prepare("UPDATE licenses SET status='revoked' WHERE id=?").bind(id).run();await audit(env,"owner","license.revoke",id);return json({ok:true},200,headers);
-    }
-    if(path==="/api/admin/licenses/renew"){
-      const id=String(data.id||"");const days=Math.max(1,Math.min(3650,Number(data.days||30)));if(!id)return json({error:"Falta id"},400,headers);const lic=await env.DB.prepare("SELECT expires_at FROM licenses WHERE id=?").bind(id).first();if(!lic)return json({error:"Licencia no encontrada"},404,headers);const base=lic.expires_at&&Date.parse(lic.expires_at)>Date.now()?Date.parse(lic.expires_at):Date.now();const expires=new Date(base+days*86400000).toISOString();await env.DB.prepare("UPDATE licenses SET status='active',expires_at=? WHERE id=?").bind(expires,id).run();await audit(env,"owner","license.renew",id,{days});return json({ok:true,expiresAt:expires},200,headers);
-    }
-    if(path==="/api/admin/licenses/list"){
-      const rows=await env.DB.prepare("SELECT id,status,created_at,activated_at,expires_at,max_devices,note,(SELECT COUNT(*) FROM devices d WHERE d.license_id=licenses.id) AS device_count FROM licenses ORDER BY created_at DESC LIMIT 500").all();return json({licenses:rows.results||[]},200,headers);
-    }
-    if(path==="/api/admin/devices/remove"){
-      const id=String(data.id||"");const deviceId=String(data.deviceId||"");if(!id||!deviceId)return json({error:"Faltan id y deviceId"},400,headers);await env.DB.prepare("DELETE FROM devices WHERE license_id=? AND device_id=?").bind(id,deviceId).run();await audit(env,"owner","device.remove",id,{deviceId});return json({ok:true},200,headers);
-    }
-    return json({error:"Ruta administrativa no encontrada"},404,headers);
-   }
-   return json({error:"No encontrado"},404,headers);
-  }catch(err){return json({error:"Error interno del servidor",detail:env?.DEBUG?String(err):undefined},500,headers);}
- }
-};
+/* WADE SYSTEM — Cloudflare Worker + D1. Conserva licenses, devices y audit_log. */
+const SCHEMA=`
+CREATE TABLE IF NOT EXISTS licenses(id TEXT PRIMARY KEY,key_hash TEXT NOT NULL UNIQUE,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL,activated_at TEXT,expires_at TEXT,max_devices INTEGER NOT NULL DEFAULT 1,note TEXT);
+CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY AUTOINCREMENT,license_id TEXT NOT NULL,device_id TEXT NOT NULL,device_label TEXT,first_seen TEXT NOT NULL,last_seen TEXT NOT NULL,UNIQUE(license_id,device_id),FOREIGN KEY(license_id) REFERENCES licenses(id));
+CREATE TABLE IF NOT EXISTS admin_users(id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,role TEXT NOT NULL,token_hash TEXT UNIQUE,password_hash TEXT NOT NULL DEFAULT '',products TEXT NOT NULL DEFAULT '[]',status TEXT NOT NULL DEFAULT 'active',membership_expires_at TEXT,created_at TEXT NOT NULL,created_by TEXT);
+CREATE TABLE IF NOT EXISTS admin_sessions(token_hash TEXT PRIMARY KEY,user_id TEXT,username TEXT NOT NULL,role TEXT NOT NULL,created_at TEXT NOT NULL,expires_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT,created_at TEXT NOT NULL,details TEXT);
+CREATE TABLE IF NOT EXISTS products(code TEXT PRIMARY KEY,name TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS access_requests(id TEXT PRIMARY KEY,username TEXT NOT NULL,type TEXT NOT NULL,message TEXT,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status);CREATE INDEX IF NOT EXISTS idx_devices_license ON devices(license_id);CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON admin_sessions(expires_at);`;
+const now=()=>new Date().toISOString(),json=(d,s=200,h={})=>new Response(JSON.stringify(d),{status:s,headers:{'Content-Type':'application/json; charset=utf-8',...h}});
+const rand=n=>{const b=new Uint8Array(n);crypto.getRandomValues(b);return [...b].map(x=>'abcdefghijklmnopqrstuvwxyz0123456789'[x%36]).join('')};
+async function hash(v){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+async function passwordHash(password){const salt=rand(24),key=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']),bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:new TextEncoder().encode(salt),iterations:160000,hash:'SHA-256'},key,256);return `pbkdf2$160000$${salt}$${btoa(String.fromCharCode(...new Uint8Array(bits)))}`}
+async function verifyPassword(password,stored){try{const [kind,it,salt,expected]=stored.split('$');if(kind!=='pbkdf2')return false;const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']),bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:new TextEncoder().encode(salt),iterations:Number(it),hash:'SHA-256'},key,256);return btoa(String.fromCharCode(...new Uint8Array(bits)))===expected}catch{return false}}
+function cors(req,env){const origin=req.headers.get('Origin')||'',allowed=(env.ALLOWED_ORIGIN||'').split(',').map(x=>x.trim()).filter(Boolean),ok=!origin||!allowed.length||allowed.includes(origin);return {'Access-Control-Allow-Origin':ok?(origin||'*'):'null','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Allow-Headers':'Content-Type,Authorization','Access-Control-Max-Age':'86400','Vary':'Origin'}}
+async function body(req){try{return await req.json()}catch{return {}}}
+async function ensureColumn(db,table,column,definition){const info=await db.prepare(`PRAGMA table_info(${table})`).all();if(!(info.results||[]).some(x=>x.name===column))await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)}
+async function init(env){if(!env.DB)throw Error('Falta el binding D1 llamado DB');await env.DB.exec(SCHEMA);for(const [c,d] of [['product',"TEXT NOT NULL DEFAULT 'website'"],['plan',"TEXT NOT NULL DEFAULT 'basic'"],['created_by','TEXT'],['deleted_at','TEXT'],['key_preview','TEXT']])await ensureColumn(env.DB,'licenses',c,d);for(const [c,d] of [['token_hash','TEXT'],['password_hash',"TEXT NOT NULL DEFAULT ''"],['products',"TEXT NOT NULL DEFAULT '[]'"],['status',"TEXT NOT NULL DEFAULT 'active'"],['membership_expires_at','TEXT'],['created_by','TEXT']])await ensureColumn(env.DB,'admin_users',c,d);const n=now();await env.DB.prepare('INSERT OR IGNORE INTO products(code,name,active,created_at) VALUES(?,?,1,?),(?,?,1,?)').bind('website','WADE SYSTEM WEBSITE',n,'hells_ios','WADE SYSTEM — iOS APP',n).run();await env.DB.prepare("UPDATE products SET name=CASE code WHEN 'website' THEN 'WADE SYSTEM WEBSITE' WHEN 'hells_ios' THEN 'WADE SYSTEM — iOS APP' ELSE name END WHERE code IN ('website','hells_ios')").run()}
+async function audit(env,actor,action,target,details={}){await env.DB.prepare('INSERT INTO audit_log(actor,action,target,created_at,details) VALUES(?,?,?,?,?)').bind(actor,action,target||null,now(),JSON.stringify(details)).run()}
+function duration(preset){if(preset==='0'||preset==='lifetime'||preset==='permanent')return null;const m=/^(\d+)([dh])$/.exec(String(preset||'30d'));if(!m)throw Error('Duración no válida');const n=Number(m[1]);if(n<1||n>3650)throw Error('Duración fuera de rango');return new Date(Date.now()+n*(m[2]==='d'?86400000:3600000)).toISOString()}
+async function getSession(req,env){const raw=(req.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'');if(!raw)return null;const s=await env.DB.prepare('SELECT * FROM admin_sessions WHERE token_hash=? AND expires_at>?').bind(await hash(raw),now()).first();if(!s)return null;let u={id:s.user_id,username:s.username,role:s.role,products:[],status:'active',membership_expires_at:null};if(s.user_id){const row=await env.DB.prepare('SELECT id,username,role,products,status,membership_expires_at FROM admin_users WHERE id=?').bind(s.user_id).first();if(!row||row.status!=='active'||(row.membership_expires_at&&Date.parse(row.membership_expires_at)<=Date.now()))return null;u={...row,products:JSON.parse(row.products||'[]')}}return u}
+function owner(u){if(u.role!=='OWNER')throw Error('Solo OWNER puede realizar esta acción')}function admin(u){if(!['OWNER','ADMIN'].includes(u.role))throw Error('Permisos insuficientes')}
+async function createSession(env,u){const token=rand(48),expires=new Date(Date.now()+8*3600000).toISOString();await env.DB.prepare('INSERT INTO admin_sessions(token_hash,user_id,username,role,created_at,expires_at) VALUES(?,?,?,?,?,?)').bind(await hash(token),u.id||null,u.username,u.role,now(),expires).run();return {token,expiresAt:expires}}
+function publicUser(u){return {id:u.id,username:u.username,role:u.role,products:u.products||[],status:u.status||'active',membership_expires_at:u.membership_expires_at||null}}
+async function licenseList(env,u,url){const q=(url.searchParams.get('search')||'').trim(),st=url.searchParams.get('status')||'';let sql=`SELECT l.*,p.name AS product_name,(SELECT COUNT(*) FROM devices d WHERE d.license_id=l.id) AS device_count FROM licenses l LEFT JOIN products p ON p.code=l.product WHERE l.status!='deleted'`,args=[];if(u.role!=='OWNER'){sql+=' AND l.created_by=?';args.push(u.id||u.username)}if(u.role==='RESELLER'&&u.products.length){sql+=` AND l.product IN (${u.products.map(()=>'?').join(',')})`;args.push(...u.products)}if(q){sql+=' AND (l.id LIKE ? OR l.note LIKE ? OR l.key_preview LIKE ?)';args.push(`%${q}%`,`%${q}%`,`%${q}%`)}if(st){sql+=' AND l.status=?';args.push(st)}sql+=' ORDER BY l.created_at DESC LIMIT 500';const rows=await env.DB.prepare(sql).bind(...args).all();return rows.results||[]}
+export default {async fetch(request,env){const h=cors(request,env);if(request.method==='OPTIONS')return new Response(null,{status:204,headers:h});try{await init(env);const url=new URL(request.url),path=url.pathname;
+if(path==='/health'&&request.method==='GET')return json({ok:true,service:'Wade System licensing API'},200,h);
+if(path==='/api/license/validate'&&request.method==='POST'){const d=await body(request),key=String(d.key||'').trim(),deviceId=String(d.deviceId||'').trim(),label=String(d.deviceLabel||'Dispositivo').slice(0,180);if(!/^Hells-[a-z0-9]{16}-lic$/i.test(key)||deviceId.length<8||deviceId.length>160)return json({valid:false,message:'Formato de licencia o dispositivo no válido'},400,h);const lic=await env.DB.prepare('SELECT * FROM licenses WHERE key_hash=?').bind(await hash(key.toLowerCase())).first();if(!lic||lic.status!=='active'||lic.deleted_at)return json({valid:false,message:'Licencia inexistente o desactivada'},200,h);if(lic.expires_at&&Date.parse(lic.expires_at)<=Date.now())return json({valid:false,message:'La licencia ha vencido'},200,h);const ex=await env.DB.prepare('SELECT id FROM devices WHERE license_id=? AND device_id=?').bind(lic.id,deviceId).first();if(!ex){const count=await env.DB.prepare('SELECT COUNT(*) total FROM devices WHERE license_id=?').bind(lic.id).first();if(Number(count?.total||0)>=Number(lic.max_devices||1))return json({valid:false,message:'Límite de dispositivos alcanzado'},200,h)}const t=now();if(!lic.activated_at)await env.DB.prepare('UPDATE licenses SET activated_at=? WHERE id=?').bind(t,lic.id).run();await env.DB.prepare('INSERT INTO devices(license_id,device_id,device_label,first_seen,last_seen) VALUES(?,?,?,?,?) ON CONFLICT(license_id,device_id) DO UPDATE SET device_label=excluded.device_label,last_seen=excluded.last_seen').bind(lic.id,deviceId,label,t,t).run();await audit(env,'system','license.validation.success',lic.id,{deviceId,product:lic.product});return json({valid:true,activationDate:lic.activated_at||t,expiresAt:lic.expires_at,message:'Licencia verificada correctamente'},200,h)}
+if(!path.startsWith('/api/admin/'))return json({error:'No encontrado'},404,h);
+if(path==='/api/admin/session/login'&&request.method==='POST'){const d=await body(request),password=String(d.password||''),username=String(d.username||'').trim();if(!password)return json({error:'Introduce la contraseña'},400,h);let u;if(!username&&env.ADMIN_TOKEN&&password===env.ADMIN_TOKEN){u={id:null,username:'OWNER',role:'OWNER',products:[],status:'active',membership_expires_at:null}}else{const row=await env.DB.prepare('SELECT * FROM admin_users WHERE username=?').bind(username).first();if(!row||row.status!=='active'||!(await verifyPassword(password,row.password_hash)))return json({error:'Usuario o contraseña incorrectos'},401,h);if(row.membership_expires_at&&Date.parse(row.membership_expires_at)<=Date.now())return json({error:'La membresía de esta cuenta ha vencido'},403,h);u={...row,products:JSON.parse(row.products||'[]')}}const s=await createSession(env,u);await audit(env,u.username,'admin.login',u.username);return json({ok:true,...s,admin:publicUser(u)},200,h)}
+const u=await getSession(request,env);if(!u)return json({error:'No autorizado o sesión vencida'},401,h);
+if(path==='/api/admin/session'&&request.method==='GET')return json({ok:true,admin:publicUser(u)},200,h);
+if(path==='/api/admin/session/logout'&&request.method==='POST'){const raw=(request.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'');await env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash=?').bind(await hash(raw)).run();return json({ok:true},200,h)}
+if(path==='/api/admin/products'&&request.method==='GET'){const rows=await env.DB.prepare('SELECT * FROM products ORDER BY name').all();return json({products:(rows.results||[]).map(p=>({...p,active:!!p.active}))},200,h)}
+if(path==='/api/admin/products/create'&&request.method==='POST'){owner(u);const d=await body(request),code=String(d.code||'').toLowerCase(),name=String(d.name||'').trim();if(!/^[a-z0-9_]{2,40}$/.test(code)||name.length<2||name.length>80)return json({error:'Nombre o código no válido'},400,h);await env.DB.prepare('INSERT INTO products(code,name,active,created_at) VALUES(?,?,1,?)').bind(code,name,now()).run();await audit(env,u.username,'product.create',code,{name});return json({ok:true},201,h)}
+if(path==='/api/admin/products/toggle'&&request.method==='POST'){owner(u);const d=await body(request);await env.DB.prepare('UPDATE products SET active=CASE active WHEN 1 THEN 0 ELSE 1 END WHERE code=?').bind(d.code).run();await audit(env,u.username,'product.toggle',d.code);return json({ok:true},200,h)}
+if(path==='/api/admin/dashboard'&&request.method==='GET'){const own=u.role==='OWNER',where=own?'':' WHERE created_by=?',args=own?[now()]:[now(),u.id||u.username];const total=await env.DB.prepare(`SELECT COUNT(*) total,SUM(CASE WHEN status='active' AND (expires_at IS NULL OR expires_at>?) THEN 1 ELSE 0 END) active FROM licenses${where}`).bind(...args).first();const devices=await env.DB.prepare('SELECT COUNT(*) total FROM devices').first();const res=own?await env.DB.prepare("SELECT COUNT(*) total FROM admin_users WHERE role='RESELLER'").first():{total:0};const events=await env.DB.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT 8').all();return json({stats:{totalLicenses:total?.total||0,activeLicenses:total?.active||0,totalDevices:devices?.total||0,resellers:res.total||0},recentActivity:events.results||[]},200,h)}
+if(path==='/api/admin/licenses/create'&&request.method==='POST'){const d=await body(request),product=String(d.product||'website'),plan=product==='hells_ios'?'unique':String(d.plan||'basic'),quantity=Math.max(1,Math.min(1000,Number(d.quantity||1))),maxDevices=Math.max(1,Math.min(100,Number(d.maxDevices||1)));if(u.role==='RESELLER'&&!u.products.includes(product))return json({error:'No tienes permiso para generar keys de este producto'},403,h);const p=await env.DB.prepare('SELECT active FROM products WHERE code=?').bind(product).first();if(!p||!p.active)return json({error:'Producto no disponible'},400,h);let expires;try{expires=duration(d.durationPreset||'30d')}catch(e){return json({error:e.message},400,h)}const keys=[];for(let i=0;i<quantity;i++){const key='Hells-'+rand(16)+'-lic',id=crypto.randomUUID();await env.DB.prepare('INSERT INTO licenses(id,key_hash,status,created_at,expires_at,max_devices,note,product,plan,created_by,key_preview) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(id,await hash(key.toLowerCase()),'active',now(),expires,maxDevices,String(d.note||'').slice(0,180),product,plan,u.id||u.username,key.slice(0,10)+'…'+key.slice(-4)).run();keys.push(key)}await audit(env,u.username,'license.create',`${quantity} keys`,{product,plan,quantity});return json({ok:true,keys,expiresAt:expires,maxDevices},201,h)}
+if(path==='/api/admin/licenses/list'&&request.method==='GET')return json({licenses:await licenseList(env,u,url)},200,h);
+if(path==='/api/admin/licenses/renew'&&request.method==='POST'){const d=await body(request),lic=await env.DB.prepare('SELECT * FROM licenses WHERE id=?').bind(d.id).first();if(!lic)return json({error:'Licencia no encontrada'},404,h);if(u.role!=='OWNER'&&lic.created_by!==(u.id||u.username))return json({error:'Sin permiso'},403,h);const base=lic.expires_at&&Date.parse(lic.expires_at)>Date.now()?Date.parse(lic.expires_at):Date.now(),days=Math.min(3650,Math.max(1,Number(d.durationDays||30))),ex=new Date(base+days*86400000).toISOString();await env.DB.prepare("UPDATE licenses SET status='active',expires_at=?,deleted_at=NULL WHERE id=?").bind(ex,d.id).run();await audit(env,u.username,'license.renew',d.id,{days});return json({ok:true,expiresAt:ex},200,h)}
+if(['/api/admin/licenses/pause','/api/admin/licenses/revoke','/api/admin/licenses/ban','/api/admin/licenses/unban','/api/admin/licenses/unpause','/api/admin/licenses/delete'].includes(path)&&request.method==='POST'){const d=await body(request),id=String(d.id||''),lic=await env.DB.prepare('SELECT * FROM licenses WHERE id=?').bind(id).first();if(!lic)return json({error:'Licencia no encontrada'},404,h);if(u.role!=='OWNER'&&lic.created_by!==(u.id||u.username))return json({error:'Sin permiso'},403,h);const action=path.split('/').pop(),map={pause:'paused',revoke:'revoked',ban:'banned',unban:'active',unpause:'active',delete:'deleted'};await env.DB.prepare('UPDATE licenses SET status=?,deleted_at=? WHERE id=?').bind(map[action],action==='delete'?now():null,id).run();await audit(env,u.username,'license.'+action,id);return json({ok:true},200,h)}
+if(path==='/api/admin/users/create'&&request.method==='POST'){owner(u);const d=await body(request),username=String(d.username||'').trim(),password=String(d.password||''),role=String(d.role||'RESELLER');if(!/^[a-zA-Z0-9_.-]{3,32}$/.test(username)||password.length<10||!['ADMIN','RESELLER'].includes(role))return json({error:'Usuario, contraseña o rol no válidos'},400,h);const products=Array.isArray(d.products)?d.products:[],all=await env.DB.prepare('SELECT code FROM products WHERE active=1').all(),allowed=new Set((all.results||[]).map(x=>x.code));if(products.some(x=>!allowed.has(x)))return json({error:'Producto no válido'},400,h);const id=crypto.randomUUID(),expires=duration(d.durationPreset||'30d'),ph=await passwordHash(password);await env.DB.prepare('INSERT INTO admin_users(id,username,role,token_hash,password_hash,products,status,membership_expires_at,created_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,username,role,await hash(rand(32)),ph,JSON.stringify(products),'active',expires,now(),u.username).run();await audit(env,u.username,'user.create',username,{role,products,membership_expires_at:expires});return json({ok:true,user:{id,username,role}},201,h)}
+if(path==='/api/admin/users/list'&&request.method==='GET'){owner(u);const rows=await env.DB.prepare("SELECT u.id,u.username,u.role,u.products,u.status,u.membership_expires_at,u.created_at,(SELECT COUNT(*) FROM licenses l WHERE l.created_by=u.id) license_count FROM admin_users u ORDER BY u.created_at DESC").all();return json({users:(rows.results||[]).map(x=>({...x,products:JSON.parse(x.products||'[]')}))},200,h)}
+if(path.startsWith('/api/admin/users/')&&request.method==='POST'){owner(u);const d=await body(request),id=String(d.id||''),row=await env.DB.prepare('SELECT * FROM admin_users WHERE id=?').bind(id).first();if(!row)return json({error:'Usuario no encontrado'},404,h);const action=path.split('/').pop();if(action==='extend'){const ex=duration(d.durationPreset);await env.DB.prepare("UPDATE admin_users SET membership_expires_at=?,status='active' WHERE id=?").bind(ex,id).run()}else if(action==='suspend')await env.DB.prepare("UPDATE admin_users SET status='suspended' WHERE id=?").bind(id).run();else if(action==='activate')await env.DB.prepare("UPDATE admin_users SET status='active' WHERE id=?").bind(id).run();else if(action==='reset'){if(String(d.password||'').length<10)return json({error:'La contraseña debe tener al menos 10 caracteres'},400,h);await env.DB.prepare('UPDATE admin_users SET password_hash=? WHERE id=?').bind(await passwordHash(d.password),id).run()}else return json({error:'Acción no válida'},404,h);await env.DB.prepare('DELETE FROM admin_sessions WHERE user_id=?').bind(id).run();await audit(env,u.username,'user.'+action,row.username);return json({ok:true},200,h)}
+if(path==='/api/admin/ranking'&&request.method==='GET'){owner(u);const r=await env.DB.prepare("SELECT u.username,COUNT(l.id) total,SUM(CASE WHEN l.status='active' THEN 1 ELSE 0 END) active FROM admin_users u LEFT JOIN licenses l ON l.created_by=u.id WHERE u.role='RESELLER' GROUP BY u.id ORDER BY total DESC").all();return json({ranking:r.results||[]},200,h)}
+if(path==='/api/admin/requests'&&request.method==='GET'){admin(u);const r=await env.DB.prepare('SELECT * FROM access_requests ORDER BY created_at DESC LIMIT 300').all();return json({requests:r.results||[]},200,h)}
+if(path==='/api/admin/devices/list'&&request.method==='GET'){owner(u);const r=await env.DB.prepare('SELECT d.*,l.product,l.note FROM devices d LEFT JOIN licenses l ON l.id=d.license_id ORDER BY d.last_seen DESC LIMIT 500').all();return json({devices:r.results||[]},200,h)}
+if(path==='/api/admin/activity/list'&&request.method==='GET'){admin(u);const r=await env.DB.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT 500').all();return json({events:r.results||[]},200,h)}
+return json({error:'Ruta administrativa no encontrada'},404,h)
+}catch(e){return json({error:'Error interno del servidor',detail:env?.DEBUG?String(e):undefined},500,h)}}};
