@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#06151b">
+<meta name="theme-color" content="#080808">
 <title>PRIVATE — Admin Panel</title>
 <link rel="stylesheet" href="admin.css">
 <style>#licensePlanField[hidden]{display:none!important}</style>
@@ -12,7 +12,7 @@
 <div class="wallpaper" aria-hidden="true"></div>
 <div id="loginView" class="login-shell">
   <form id="loginForm" class="login-card">
-    <div class="brand-mark" aria-hidden="true"><span>PRIVATE</span></div>
+    <div class="brand-mark login-brand" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M24 3 42 13v22L24 45 6 35V13L24 3Z"/><path d="M17 34V14h9a7 7 0 0 1 0 14h-9"/></svg><span>PRIVATE</span></div>
     <p class="eyebrow">PRIVATE / ADMINISTRATION</p>
     <h1>Panel de administración</h1>
     <p class="muted">Acceso exclusivo. Acceso privado. El owner puede entrar con su token administrativo; los revendedores deben indicar su usuario y contraseña.</p>
@@ -27,7 +27,7 @@
 
 <div id="appView" class="app-shell" hidden>
   <aside class="sidebar" id="sidebar">
-    <a class="brand" href="#dashboard"><span class="brand-mark small"><span>H</span></span><span>PRIVATE<small>ADMIN PANEL</small></span></a>
+    <a class="brand" href="#dashboard"><span class="brand-mark small"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 3 42 13v22L24 45 6 35V13L24 3Z"/><path d="M17 34V14h9a7 7 0 0 1 0 14h-9"/></svg></span><span>PRIVATE<small>ADMIN PANEL</small></span></a>
     <div class="nav-label">GENERAL</div>
     <nav class="nav">
       <button class="nav-item active" data-page="dashboard"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="5" rx="1"/><rect x="13" y="10" width="8" height="11" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/></svg>Dashboard</button>
@@ -49,7 +49,7 @@
       <div><p class="eyebrow">PRIVATE / CONTROL CENTER</p><h1 id="pageTitle">Dashboard</h1></div>
       <div class="top-actions">
         <span class="connection"><i></i> API</span>
-        <button id="themeBtn" class="icon-button" title="Cambiar tema" aria-label="Cambiar tema"></button>
+        <button id="themeBtn" class="theme-button" type="button" title="Cambiar a tema claro" aria-label="Cambiar a tema claro"></button>
       </div>
     </header>
 
@@ -73,7 +73,7 @@
 
     <section class="page" id="page-licenses">
       <div class="toolbar"><div><h2>Licencias</h2><p class="muted">Genera y administra claves de acceso.</p></div><div class="toolbar-actions"><button class="btn" id="exportLicenses">Exportar CSV</button><button class="btn btn-primary" id="openCreateModal">Generar licencia</button></div></div>
-      <div class="bulk-toolbar"><label class="select-all"><input type="checkbox" id="selectAllLicenses"> Seleccionar todas las licencias (también las no visibles)</label><select id="bulkAction"><option value="">Acción masiva</option><option value="pause">Pausar</option><option value="unpause">Reanudar</option><option value="ban">Banear</option><option value="unban">Desbanear</option><option value="revoke">Revocar</option><option value="delete">Eliminar</option></select><button class="btn" id="applyBulk">Aplicar a seleccionadas</button></div>
+      <div class="bulk-toolbar"><label class="select-all"><input type="checkbox" id="selectAllLicenses"> Seleccionar todas las licencias que coincidan con los filtros (sin tope fijo)</label><select id="bulkAction"><option value="">Acción masiva</option><option value="pause">Pausar</option><option value="unpause">Reanudar</option><option value="ban">Banear</option><option value="unban">Desbanear</option><option value="revoke">Revocar</option><option value="delete">Eliminar</option></select><button class="btn" id="applyBulk">Aplicar a seleccionadas</button></div>
       <div class="filter-row"><input id="licenseSearch" placeholder="Buscar por licencia, ID o nota…"><select id="licenseStatus"><option value="">Todos los estados</option><option>active</option><option>expired</option><option>revoked</option><option>banned</option><option>paused</option><option>deleted</option></select><button class="btn" id="loadLicenses">Buscar</button></div>
       <div class="panel"><div id="licensesTable" class="table-wrap"><div class="empty">Carga las licencias para comenzar.</div></div></div>
     </section>
@@ -148,6 +148,6 @@
   </form>
 </div>
 <div id="toast" class="toast" role="status"></div>
-<script src="admin.js?v=private-20261229-3" defer></script>
+<script src="admin.js?v=private-20261229-mono" defer></script>
 </body>
 </html>
